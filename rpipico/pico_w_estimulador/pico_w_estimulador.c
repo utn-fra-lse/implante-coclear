@@ -29,7 +29,7 @@
 
 // PWM
 #define PWM_WRAP 5000
-#define PWM_DEADTIME_TICKS 100 // 10000 ticks = 1mS => 100 ticks = 10uS
+#define PWM_DEADTIME_TICKS 200 // 10000 ticks = 1mS
 #define PIN_PWM_UP 7
 #define PIN_PWM_EN 8
 #define PIN_PWM_DOWN 9
@@ -37,7 +37,6 @@
 // SPI Defines
 #define SPI_DATA_BITS 16
 #define SPI_PORT spi0
-#define SPI_FREQ_MHZ 10
 #define PIN_SCK  6
 #define PIN_MOSI 3
 
@@ -55,6 +54,7 @@ queue_t g_queue;
 // Variable global para poder accederla desde la interrupción
 pwm_complementary_config_t g_pwm_config;
 
+volatile bool flag_apagar_dacs = false;
 /**
  * @brief Handler de interrupcion por dato
  * en el FIFO RX del PIO
@@ -126,6 +126,7 @@ void on_pwm_wrap() {
     pwm_clear_irq(slice_up);
     set_half_bridge_duty(g_pwm_config, 0);
     pwm_set_irq_enabled(slice_up, false);
+    flag_apagar_dacs = true;
 }
 
 void process_usb_data() {
@@ -151,14 +152,20 @@ uint8_t parity_check(uint16_t data) {
     return parity;
 }
 
-void process_trama(uint16_t trama_data, level_shifter_config_t level_shifter_config, mcp4725_t dac1, mcp4725_t dac2) {
+void process_trama(uint16_t trama_data, level_shifter_config_t *level_shifter_config, mcp4725_t dac1, mcp4725_t dac2) {
+    // Verificar que la trama tenga el bit de control en 1
     if ((trama_data >> 15) != 1) {
         printf("Error: Trama inválida recibida: 0x%04X\n", trama_data);
         return;
     }
+    uint8_t parity = (trama_data >> 15) & 0x01;
+    if (parity != parity_check(trama_data)) {
+        printf("Error: Paridad inválida en la trama: 0x%04X\n", trama_data);
+        return;
+    }
     uint8_t n_estimulo = (trama_data >> 11) & 0x0F;
     uint16_t mag = (trama_data >> 1) & 0x1FF;
-    printf("Trama válida recibida: 0x%04X | Estímulo: %d | Magnitud: %d\n", trama_data, n_estimulo, mag);
+    printf("Trama válida recibida: 0x%04X | Estímulo: %d - %016b | Magnitud: %d\n", trama_data, n_estimulo, 0b11 << (2 * n_estimulo), mag);
     if ((trama_data >> 10) & 0x01) {
         mcp4725_set_raw(dac1, 0, MCP4725_PD_NORMAL);
         mcp4725_set_raw(dac2, (512 - mag) << 3, MCP4725_PD_NORMAL);
@@ -168,7 +175,9 @@ void process_trama(uint16_t trama_data, level_shifter_config_t level_shifter_con
     }
 
     // 2. Seleccion de estímulador
-    update_shift_register(level_shifter_config, (1 << n_estimulo));
+    // Repetir la señal para poder detectarla
+    // for (int i = 0; i < 3; i++)
+        update_shift_register(level_shifter_config, 0b11 << (2 * n_estimulo));
 
     // 3. Pulso de disparo del PWM
     uint slice_up = pwm_gpio_to_slice_num(PIN_PWM_UP);
@@ -207,14 +216,21 @@ int main()
 
     // Level shifter initialisation
     level_shifter_config_t level_shifter_config = level_shifter_default_config();
+    level_shifter_config.pin_sck = PIN_SCK;
+    level_shifter_config.pin_mosi = PIN_MOSI;
+    level_shifter_config.pin_storage_clk = PIN_STORAGE_CLK;
+    level_shifter_config.pin_clear = PIN_CLEAR;
+    level_shifter_config.pin_out_en = PIN_OUT_EN;
     init_level_shifter(level_shifter_config);
 
     // Initialise the I2C bus
     init_i2c_bus();
-    mcp4725_t dac1 = mcp4725_get_default_config();
+    mcp4725_t dac1;
+    mcp4725_t dac2;
+    dac1 = mcp4725_get_default_config();
     dac1.addr = I2C_ADDR_MCP4725_1;
     dac1.i2c = I2C_PORT;
-    mcp4725_t dac2 = mcp4725_get_default_config();
+    dac2 = mcp4725_get_default_config();
     dac2.addr = I2C_ADDR_MCP4725_2;
     dac2.i2c = I2C_PORT;
 
@@ -233,6 +249,8 @@ int main()
     
     api_rest_init();
     uint16_t trama_data;
+    uint16_t ultima_trama = 0;
+    absolute_time_t ultimo_disparo = get_absolute_time();
 
     // Example to turn on the Pico W LED
     cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 1);
@@ -243,10 +261,21 @@ int main()
             process_usb_data();
         }
         // Process data from PIO (IRQ)
+        if (flag_apagar_dacs) {
+            mcp4725_set_raw(dac1, 0, MCP4725_PD_NORMAL);
+            mcp4725_set_raw(dac2, 0, MCP4725_PD_NORMAL);
+            flag_apagar_dacs = false;
+        }
 
         if(queue_try_remove(&g_queue, &trama_data)) {
-            process_trama(trama_data, level_shifter_config, dac1, dac2);
+            process_trama(trama_data, &level_shifter_config, dac1, dac2);
+            ultima_trama = trama_data;
+            ultimo_disparo = get_absolute_time();
         }
-        sleep_ms(50);
+        else if (ultima_trama != 0 && absolute_time_diff_us(ultimo_disparo, get_absolute_time()) > 1000) {
+            process_trama(ultima_trama, &level_shifter_config, dac1, dac2);
+            ultimo_disparo = get_absolute_time();
+        }
+        sleep_us(250);
     }
 }
