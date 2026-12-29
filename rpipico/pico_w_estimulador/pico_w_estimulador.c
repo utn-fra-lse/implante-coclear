@@ -165,7 +165,7 @@ void process_trama(uint16_t trama_data, level_shifter_config_t *level_shifter_co
     }
     uint8_t n_estimulo = (trama_data >> 11) & 0x0F;
     uint16_t mag = (trama_data >> 1) & 0x1FF;
-    printf("Trama válida recibida: 0x%04X | Estímulo: %d - %016b | Magnitud: %d\n", trama_data, n_estimulo, 0b11 << (2 * n_estimulo), mag);
+    // printf("Trama válida recibida: 0x%04X | Estímulo: %d - %016b | Magnitud: %d\n", trama_data, n_estimulo, 0b11 << (2 * n_estimulo), mag);
     if ((trama_data >> 10) & 0x01) {
         mcp4725_set_raw(dac1, 0, MCP4725_PD_NORMAL);
         mcp4725_set_raw(dac2, (512 - mag) << 3, MCP4725_PD_NORMAL);
@@ -177,7 +177,7 @@ void process_trama(uint16_t trama_data, level_shifter_config_t *level_shifter_co
     // 2. Seleccion de estímulador
     // Repetir la señal para poder detectarla
     // for (int i = 0; i < 3; i++)
-        update_shift_register(level_shifter_config, 0b11 << (2 * n_estimulo));
+    update_shift_register(level_shifter_config, 0b11 << (2 * n_estimulo));
 
     // 3. Pulso de disparo del PWM
     uint slice_up = pwm_gpio_to_slice_num(PIN_PWM_UP);
@@ -188,7 +188,7 @@ void process_trama(uint16_t trama_data, level_shifter_config_t *level_shifter_co
     pwm_set_irq_enabled(slice_up, true);
     restore_interrupts(irq_status);
 
-    cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, !cyw43_arch_gpio_get(CYW43_WL_GPIO_LED_PIN));
+    // cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, !cyw43_arch_gpio_get(CYW43_WL_GPIO_LED_PIN));
 }
 
 int main()
@@ -272,10 +272,10 @@ int main()
             ultima_trama = trama_data;
             ultimo_disparo = get_absolute_time();
         }
-        else if (ultima_trama != 0 && absolute_time_diff_us(ultimo_disparo, get_absolute_time()) > 1000) {
+        else if (ultima_trama != 0 && absolute_time_diff_us(ultimo_disparo, get_absolute_time()) > 500) {
             process_trama(ultima_trama, &level_shifter_config, dac1, dac2);
             ultimo_disparo = get_absolute_time();
         }
-        sleep_us(250);
+        sleep_us(50);
     }
 }

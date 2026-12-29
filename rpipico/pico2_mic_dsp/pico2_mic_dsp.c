@@ -33,7 +33,7 @@ queue_t queue_usb;
 #define N_DATA_BUFFERS 3U
 #define DMA_BLOCK_SIZE (FFT_SIZE / 2)
 
-#define TX_GPIO 1
+#define TX_GPIO 2
 
 #define GPIO_LATENCIA
 #define OSC_GPIO_PIN 5
