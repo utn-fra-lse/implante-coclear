@@ -169,6 +169,19 @@
             font-size: 16px;
             margin-bottom: 15px;
         }
+
+        .pio-bar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 10px;
+            margin-bottom: 8px;
+            background: #eef2f7;
+            border: 1px solid var(--border-color);
+            border-radius: 5px;
+            font-size: 13px;
+        }
     </style>
 </head>
 <body>
@@ -219,6 +232,10 @@
             <button class="btn-primary big-send-btn" onclick="sendSingleShot()">Enviar Tramas Seleccionadas (Single Shot)</button>
             
             <div class="panel-title">Monitor de Transmisión</div>
+            <div class="pio-bar">
+                <span><b>PIO</b> — OK: <b id="pio-ok" style="color:var(--success)">0</b> | Err: <b id="pio-err" style="color:var(--danger)">0</b> | Pulsos: <b id="pio-pulses">0</b> | Drops: <b id="pio-drops" style="color:var(--danger)">0</b> | Última: <code id="pio-last">---</code></span>
+                <button id="pio-pause-btn" class="btn-primary" style="padding:4px 8px;font-size:12px;" onclick="togglePioPause()">Pausar</button>
+            </div>
             <textarea id="console" readonly></textarea>
             <button class="btn-primary" onclick="document.getElementById('console').value = ''">Limpiar Consola</button>
         </div>
@@ -409,9 +426,11 @@
                 });
 
                 if (response.ok) {
+                    currentHwSource = val;
                     statusLabel.innerText = `Estado: Sincronizado (${val})`;
                     statusLabel.style.color = "var(--success)";
                     logMsg(`[Config] Fuente de hardware cambiada a: ${val}`);
+                    updatePioPolling();
                 } else {
                     throw new Error(`HTTP ${response.status}`);
                 }
@@ -458,6 +477,93 @@
             }
             logMsg(`--- Fin del Disparo Único ---`);
         }
+
+        // --- Monitor PIO en vivo (polling HTTP liviano vía SSI) ---
+        const PIO_STATUS_LABELS = ['OK', 'ERR_CTRL', 'ERR_PARITY'];
+        let pioLastSeq = 0;
+        let pioPaused = false;
+        let pioTimer = null;
+        let pioFetching = false;
+        let currentHwSource = null;
+
+        function decodeStimulusFrame(frame) {
+            const elec = (frame >> 11) & 0x0F;
+            const rawAmp = (frame >> 1) & 0x3FF;
+            const amp = rawAmp >= 512 ? rawAmp - 1024 : rawAmp;
+            const hexStr = `0x${frame.toString(16).toUpperCase().padStart(4, '0')}`;
+            return { elec, amp, hexStr };
+        }
+
+        function updatePioPolling() {
+            const btn = document.getElementById('pio-pause-btn');
+            btn.innerText = pioPaused ? 'Reanudar' : 'Pausar';
+            if (currentHwSource === 'PIO' && !pioPaused) {
+                if (!pioTimer) {
+                    pioTimer = setInterval(() => pollPioStatus(false), 400);
+                }
+            } else if (pioTimer) {
+                clearInterval(pioTimer);
+                pioTimer = null;
+            }
+        }
+
+        function togglePioPause() {
+            pioPaused = !pioPaused;
+            updatePioPolling();
+            logMsg(`[PIO] Monitor ${pioPaused ? 'pausado' : 'reanudado'}`);
+        }
+
+        async function pollPioStatus(syncSource) {
+            if (pioFetching) return;
+            pioFetching = true;
+            try {
+                const res = await fetch(`/pio_status.shtml?t=${Date.now()}`, { cache: 'no-store' });
+                if (!res.ok) return;
+                const data = await res.json();
+
+                if (syncSource && data.src) {
+                    currentHwSource = data.src;
+                    document.getElementById('source-select').value = data.src;
+                    const statusLabel = document.getElementById('source-status');
+                    statusLabel.innerText = `Estado: Sincronizado (${data.src})`;
+                    statusLabel.style.color = "var(--success)";
+                    updatePioPolling();
+                }
+
+                document.getElementById('pio-ok').innerText = data.ok;
+                document.getElementById('pio-err').innerText = data.err;
+                if (typeof data.p === 'number') document.getElementById('pio-pulses').innerText = data.p;
+                if (typeof data.d === 'number') document.getElementById('pio-drops').innerText = data.d;
+
+                if (data.seq < pioLastSeq) {
+                    pioLastSeq = 0; // El dispositivo se reinició
+                }
+
+                if (Array.isArray(data.f) && data.f.length > 0) {
+                    const last = data.f[data.f.length - 1];
+                    const dLast = decodeStimulusFrame(last[1]);
+                    const stLast = PIO_STATUS_LABELS[last[2]] || `ERR(${last[2]})`;
+                    document.getElementById('pio-last').innerText = `${dLast.hexStr} (E${dLast.elec} ${dLast.amp >= 0 ? '+' : ''}${dLast.amp} ${stLast})`;
+
+                    for (const entry of data.f) {
+                        const [seq, trama, st] = entry;
+                        if (seq > pioLastSeq) {
+                            const d = decodeStimulusFrame(trama);
+                            const stText = PIO_STATUS_LABELS[st] || `ERR(${st})`;
+                            const ampStr = `${d.amp >= 0 ? '+' : ''}${d.amp}`;
+                            logMsg(`[PIO #${seq}] E.${d.elec.toString().padStart(2, '0')} | Amp: ${ampStr} | ${d.hexStr} | ${stText}`);
+                            pioLastSeq = seq;
+                        }
+                    }
+                }
+            } catch (e) {
+                // Silencioso en polling periódico para no inundar la consola
+            } finally {
+                pioFetching = false;
+            }
+        }
+
+        window.addEventListener('DOMContentLoaded', () => pollPioStatus(true));
     </script>
 </body>
 </html>

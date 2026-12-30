@@ -9,12 +9,16 @@ uint8_t get_parity(uint16_t data) {
     return parity;
 }
 
-uint16_t trama_b_generate(uint8_t electrode_number, uint16_t amplitude) {
-    uint16_t trama = 
-        1 << DATA_MODE_BIT
-        | (electrode_number & 0x0F) << DATA_FILTER_INDEX_BITS
-        | ((amplitude >> 6) & 0x3ff) << DATA_AMPLITUDE_BIT;
+uint16_t trama_b_generate_signed(uint8_t electrode_number, int16_t amplitude) {
+    uint16_t trama =
+        (uint16_t)(1u << DATA_MODE_BIT)
+        | (uint16_t)((electrode_number & 0x0Fu) << DATA_FILTER_INDEX_BITS)
+        | (uint16_t)(((uint16_t)amplitude & 0x3FFu) << DATA_AMPLITUDE_BIT);
 
-    trama |= get_parity(trama & 0x01) << 0; // Parity bit
+    trama |= get_parity(trama & 0xFFFEu); // Paridad par sobre bits 15..1
     return trama;
+}
+
+uint16_t trama_b_generate(uint8_t electrode_number, uint16_t amplitude) {
+    return trama_b_generate_signed(electrode_number, (int16_t)(amplitude >> 6));
 }

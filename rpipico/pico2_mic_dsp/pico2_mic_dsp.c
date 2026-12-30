@@ -22,6 +22,9 @@ queue_t queue_usb;
 
 // #define __MEASURE_FFT_TIME__
 #define MOCK_USB_DATA 0
+// 1 = modo test dummy PIO (8 electrodos +/- incremental, deshabilita ADC/Core1/FFT)
+// 0 = modo normal ADC + DSP + USB FFT + PIO
+#define TEST_PIO_DUMMY 1
 // Channel 0 is GPIO26
 #define CAPTURE_CHANNEL 0
 
@@ -87,14 +90,41 @@ void dma_irq0_handler(void) {
     }
 }
 
+#if TEST_PIO_DUMMY
+static void run_pio_dummy_test(void) {
+    static const int16_t amps[N_FILTERS] = { 64, 128, 192, 256, 320, 384, 448, 511 };
+    bool negative_pass = false;
+
+    while (true) {
+        for (uint8_t i = 0; i < N_FILTERS; i++) {
+            int16_t amp = negative_pass ? (int16_t)-amps[i] : amps[i];
+            uint16_t trama = trama_b_generate_signed(i, amp);
+            pio_tx_send_frame(trama);
+            if (stdio_usb_connected()) {
+                printf("[TX PIO] E%u | amp=%+d | trama=0x%04X\n", i, amp, trama);
+            }
+            gpio_put(PICO_DEFAULT_LED_PIN, !gpio_get(PICO_DEFAULT_LED_PIN));
+            sleep_ms(1000);
+        }
+        negative_pass = !negative_pass;
+    }
+}
+#endif
+
 int main()
 {
     stdio_init_all();
-    stdio_set_translate_crlf(&stdio_usb, false); // Apagar inyección CRLF (crucial para mandar binario)
 
     gpio_init(PICO_DEFAULT_LED_PIN);
     gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
     gpio_put(PICO_DEFAULT_LED_PIN, 0);
+
+#if TEST_PIO_DUMMY
+    pio_tx_init(TX_GPIO);
+    run_pio_dummy_test();
+#endif
+
+    stdio_set_translate_crlf(&stdio_usb, false); // Apagar inyección CRLF (crucial para mandar binario)
 
     // printf("[CORE 0] Config DMA\n");
     // Set up the DMA to start transferring data as soon as it appears in FIFO
@@ -295,10 +325,7 @@ void core0_communication(){
             if (pio_tx_is_done()) {
                 for(uint8_t i = 0; i < N_FILTERS; i++) {
                     electrode_data = trama_b_generate(i, trama_data[i]);
-                    for(uint8_t j = 0; j < 16; j++) {
-                        pio_tx_start(electrode_data & (1 << (15 - j)));
-                        while(!pio_tx_is_done());
-                    }
+                    pio_tx_send_frame(electrode_data);
                 }
             }
         }

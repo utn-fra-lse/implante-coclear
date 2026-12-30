@@ -14,6 +14,7 @@ typedef enum data_mode {
 
 
 uint16_t trama_b_generate(uint8_t electrode_number, uint16_t amplitude);
+uint16_t trama_b_generate_signed(uint8_t electrode_number, int16_t amplitude);
 
 
 

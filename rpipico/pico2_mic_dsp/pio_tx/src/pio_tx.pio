@@ -22,3 +22,30 @@ start_pulse:
     set pins 1 [9]      ; Pulso en alto por medio ciclo
     set pins 0 [7]      ; Pulso en bajo por medio ciclo
     jmp start_loop
+
+; Variante sin portadora (envolvente PWM directa de 3 / 4.5 / 6 us)
+; para pruebas por cable GPIO a GPIO antes de pasar a bobinas + demodulador
+.program pio_tx_direct
+
+direct_main_loop:
+    pull block
+    mov x, osr
+    pull block
+    mov y, osr
+    irq set 0
+
+direct_start_loop:
+    jmp x-- direct_start_pulse
+    set pins 0
+
+direct_low_loop:
+    jmp y-- direct_low_nop
+    jmp direct_main_loop [11]
+
+direct_low_nop:
+    nop [17]
+    jmp direct_low_loop
+
+direct_start_pulse:
+    set pins 1 [17]
+    jmp direct_start_loop

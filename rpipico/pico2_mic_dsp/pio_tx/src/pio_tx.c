@@ -43,9 +43,13 @@ void pio_tx_init(uint32_t gpio) {
   /** Uso de GPIO en PIO */
   pio_gpio_init(pio, gpio);
   pio_sm_set_consecutive_pindirs(pio, sm, gpio, 1, true);  /**< Configuro GPIO como salida para el PIO */
+#if PIO_TX_DIRECT_PWM
+  uint32_t offset = pio_add_program(pio, &pio_tx_direct_program);
+  pio_sm_config c = pio_tx_direct_program_get_default_config(offset);
+#else
   uint32_t offset = pio_add_program(pio, &pio_tx_program);    /**< Cargo programa de PIO */
-  /** Configuracion de PIO */
   pio_sm_config c = pio_tx_program_get_default_config(offset);
+#endif
   sm_config_set_clkdiv(   /**< Divisor para correr PIO a PIO_CLK_KHZ */
       &c, 
       frequency_count_khz(CLOCKS_FC0_SRC_VALUE_CLK_SYS) / PIO_CLK_KHZ
@@ -64,11 +68,25 @@ bool pio_tx_is_done(void) {
   return send_next_bit;
 }
 
-void pio_tx_start(bool bit) {
-  // Limpio flag de interrupcion
+static void pio_tx_put_cycles(uint32_t number_of_cycles) {
   send_next_bit = false;
-  // Cantidad de ciclos con actividad para generar
-  uint32_t number_of_cycles = bit? CYCLES_BIT_ONE : CYCLES_BIT_ZERO;
   pio_sm_put_blocking(pio, sm, number_of_cycles);
   pio_sm_put_blocking(pio, sm, (15 - number_of_cycles));
+}
+
+void pio_tx_start(bool bit) {
+  pio_tx_put_cycles(bit ? CYCLES_BIT_ONE : CYCLES_BIT_ZERO);
+}
+
+void pio_tx_sync(void) {
+  pio_tx_put_cycles(CYCLES_NO_BIT);
+}
+
+void pio_tx_send_frame(uint16_t trama) {
+  while (!pio_tx_is_done());
+  pio_tx_sync();
+  for (uint8_t j = 0; j < 16; j++) {
+    while (!pio_tx_is_done());
+    pio_tx_start((trama & (1u << (15 - j))) != 0);
+  }
 }

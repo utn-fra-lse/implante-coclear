@@ -7,14 +7,98 @@
 #include "lwip/init.h"
 #include "lwip/apps/httpd.h"
 
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 
 // Variable global que define el origen actual (PIO por defecto)
 volatile input_source_t current_source = SOURCE_PIO;
 
-// Referencia a la cola definida en el main para inyectar datos por REST
+// Referencia a la cola y contadores PIO definidos en el main
 extern queue_t g_queue;
+extern volatile uint32_t g_pio_pulse_count;
+extern volatile uint32_t g_pio_drop_count;
+
+// Buffer circular liviano de las últimas tramas recibidas por PIO
+#define PIO_LOG_SIZE 8
+
+typedef struct {
+    uint32_t seq;
+    uint16_t trama;
+    uint8_t status;
+} pio_log_entry_t;
+
+static pio_log_entry_t pio_log[PIO_LOG_SIZE];
+static uint32_t pio_seq = 0;
+static uint32_t pio_ok_count = 0;
+static uint32_t pio_err_count = 0;
+static const char *pio_ssi_tags[] = { "pio" };
+
+static const char *source_to_str(input_source_t src) {
+    switch (src) {
+        case SOURCE_PIO:  return "PIO";
+        case SOURCE_USB:  return "USB";
+        case SOURCE_REST: return "REST";
+        default:          return "PIO";
+    }
+}
+
+void api_rest_record_pio_frame(uint16_t trama, trama_status_t status) {
+    cyw43_arch_lwip_begin();
+    pio_seq++;
+    if (status == TRAMA_OK) {
+        pio_ok_count++;
+    } else {
+        pio_err_count++;
+    }
+    pio_log_entry_t *slot = &pio_log[(pio_seq - 1u) % PIO_LOG_SIZE];
+    slot->seq = pio_seq;
+    slot->trama = trama;
+    slot->status = (uint8_t)status;
+    cyw43_arch_lwip_end();
+}
+
+static u16_t pio_ssi_handler(int iIndex, char *pcInsert, int iInsertLen
+#if LWIP_HTTPD_SSI_MULTIPART
+        , u16_t current_tag_part, u16_t *next_tag_part
+#endif
+) {
+#if LWIP_HTTPD_SSI_MULTIPART
+    (void)next_tag_part;
+    if (current_tag_part > 0) return 0;
+#endif
+    if (iIndex != 0 || iInsertLen <= 0) return 0;
+
+    int pos = snprintf(pcInsert, (size_t)iInsertLen,
+        "{\"src\":\"%s\",\"ok\":%lu,\"err\":%lu,\"p\":%lu,\"d\":%lu,\"seq\":%lu,\"f\":[",
+        source_to_str(current_source),
+        (unsigned long)pio_ok_count,
+        (unsigned long)pio_err_count,
+        (unsigned long)g_pio_pulse_count,
+        (unsigned long)g_pio_drop_count,
+        (unsigned long)pio_seq);
+    if (pos < 0 || pos >= iInsertLen) return 0;
+
+    uint32_t count = pio_seq < PIO_LOG_SIZE ? pio_seq : PIO_LOG_SIZE;
+    uint32_t start_seq = pio_seq - count + 1u;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t idx = (start_seq + i - 1u) % PIO_LOG_SIZE;
+        int n = snprintf(pcInsert + pos, (size_t)(iInsertLen - pos),
+            "%s[%lu,%u,%u]",
+            i > 0 ? "," : "",
+            (unsigned long)pio_log[idx].seq,
+            (unsigned)pio_log[idx].trama,
+            (unsigned)pio_log[idx].status);
+        if (n < 0 || pos + n >= iInsertLen - 2) break;
+        pos += n;
+    }
+
+    int end = snprintf(pcInsert + pos, (size_t)(iInsertLen - pos), "]}");
+    if (end > 0 && pos + end < iInsertLen) {
+        pos += end;
+    }
+    return (u16_t)pos;
+}
 
 #if LWIP_HTTPD_SUPPORT_POST
 // Puntero para gestionar la conexión POST actual de lwIP
@@ -41,9 +125,10 @@ void api_rest_init(void) {
     }
     printf("Conectado! IP Asignada: %s\n", ip4addr_ntoa(netif_ip4_addr(netif_list)));
 
-    // Iniciar servidor HTTP
+    // Iniciar servidor HTTP y handler SSI para monitor PIO
     cyw43_arch_lwip_begin();
     httpd_init();
+    http_set_ssi_handler(pio_ssi_handler, pio_ssi_tags, 1);
     cyw43_arch_lwip_end();
     
     printf("Servidor REST iniciado en puerto 80.\n");
