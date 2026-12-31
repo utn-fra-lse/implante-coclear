@@ -6,10 +6,10 @@ import serial
 import queue
 import numpy as np
 import scipy.signal as scipy_signal
+from PySide6.QtWidgets import QApplication, QMainWindow, QWidget, QGridLayout, QCheckBox, QLabel
+from PySide6.QtCore import QThread, Signal, Qt
 import pyqtgraph as pg
 import sounddevice as sd
-from PyQt6.QtWidgets import QApplication, QMainWindow, QWidget, QGridLayout, QCheckBox, QLabel
-from PyQt6.QtCore import QThread, pyqtSignal, Qt
 
 # Queue for audio playback (ampliada para absorber jitter)
 audio_queue = queue.Queue(maxsize=50)
@@ -26,8 +26,8 @@ def audio_callback(outdata, frames, time_info, status):
         outdata[:] = np.zeros((frames, 1), dtype=np.float32)
 
 class SerialReaderThread(QThread):
-    data_ready = pyqtSignal(np.ndarray, np.ndarray, np.ndarray, np.ndarray)
-    status_message = pyqtSignal(str)
+    data_ready = Signal(np.ndarray, np.ndarray, np.ndarray, np.ndarray)
+    status_message = Signal(str)
     
     def __init__(self, port, baudrate, play_audio, auto_threshold_frames, cutoff_freq, target_fs=16000):
         super().__init__()

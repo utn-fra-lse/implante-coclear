@@ -1,11 +1,9 @@
 import sys
 import numpy as np
+from PySide6.QtWidgets import QMainWindow, QApplication, QPushButton, QGridLayout, QWidget, QComboBox, QLabel
+from PySide6.QtCore import QRect, QThread, Signal, Slot
 from pyqtgraph.Qt import QtGui, QtCore
-from PySide6.QtWidgets import QMainWindow, QApplication, QPushButton
-from PySide6.QtCore import QRect
-from PySide6.QtWidgets import QGridLayout, QWidget
 from collections import deque
-from PyQt6.QtCore import QThread, pyqtSignal, pyqtSlot
 
 from SerialThread import SerialReaderThread, list_serial_ports
 
@@ -63,9 +61,8 @@ class PlotWindow:
         self.is_stop = not self.is_stop
 
 # --- Ventana de comandos ---
-from PySide6.QtWidgets import QComboBox, QLabel
 class CommandWindow:
-    new_serial_data = pyqtSignal(list, name='new serial data')
+    new_serial_data = Signal(list, name='new serial data')
 
     def __init__(self):
         self.window = QMainWindow()

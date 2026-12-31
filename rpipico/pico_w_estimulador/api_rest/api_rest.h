@@ -5,8 +5,6 @@
 
 #define WIFI_SSID "PabloWiFi"
 #define WIFI_PASSWORD "seminario"
-// #define WIFI_SSID "Dacha Juncal 2.4"
-// #define WIFI_PASSWORD "0123456789"
 
 // Definición de las posibles fuentes de datos
 typedef enum {

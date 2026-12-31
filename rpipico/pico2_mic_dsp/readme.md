@@ -1,30 +1,57 @@
-# Implementacion adquisicion de datos y FFT
-Los datos son leidos por el adc para la lectura de valores `uint8_t` utilizando el fifo integrado de 8 elementos, los datos se almacenan utilizando el DMA.
-Los buffers de datos rotan continuamente manejando indices de lectura y escritura para mantener la secuencia.
+# `pico2_mic_dsp` — Adquisición, DSP/FFT y Transmisión PIO (RP2350 / Pico 2)
 
-El core 1 de la pico2 normaliza el vector y utiliza `float32_t`, para luego realizar el calculo de la FFT.
+Firmware multicore para **Raspberry Pi Pico 2 (RP2350)** encargado de adquirir audio a **16 kHz** (desde micrófono ADC o desde PC vía USB CDC), calcular el espectro por bloques de 256 muestras (`FFT_SIZE = 512`, 50% overlap, 62.5 bloques/s), extraer energía en **8 bandas logarítmicas** y transmitir las tramas codificadas por **PIO** hacia `pico_w_estimulador`.
 
-La informacion se transmite en formato binario estructurado por USB CDC (`stdout`) para garantizar la máxima velocidad de transferencia, enviando la parte real e imaginaria de forma cruda.
+## 1. Arquitectura
 
-## Configuracion principal
-- FFT_SIZE: entero potencia de 2 (2^n). Configurado en 512.
-- ADC_CLK_HZ: frecuencia de muestreo. Configurado a 16000 Hz.
-- N_DATA_BUFFERS: cantidad de buffers a utilizar.
-- __MEASURE_FFT_TIME__: definicion para habilitar el muestreo de tiempo de fft y desactivar el envio de datos. 
+- **Core 1 (`core1_fft`)**: normalización → IIR HPF (2 etapas) + IIR LPF (1 etapa) → ventana deslizante 512 → Hanning → CMSIS-DSP `arm_rfft_fast_f32` → magnitudes → `dsp_compute_estimulos()` (8 bandas, 187 Hz–8 kHz).
+- **Core 0 (`core0_communication`)**: recepción USB (comandos `fs` en modo MIC o stream PCM en modo USB Audio), transmisión USB FFT (en modo MIC) y scheduler PIO TX que envía **1 electrodo cada 2 ms** (`8 × 2 ms = 16 ms`) con **estimulación bifásica alternada** (`+mag` / `-mag` por bloque en `int10` signado `[-511, +511]`).
 
-## Análisis de Rendimiento y Ancho de Banda
-Al enviar un paquete binario de **2056 bytes** por frame (cabecera + parte real + parte imaginaria), los requerimientos de transmisión cambian según la frecuencia de muestreo elegida. Usar USB CDC (12 Mbps / ~1 MB/s real) evita el cuello de botella físico de un puerto UART estándar.
+## 2. Flags de compilación clave
 
-| Frecuencia (Fs) | Ancho de banda (Nyquist) | Resolución (Hz/bin) | Delay Adquisición (ms) | Tasa de transmisión | Ancho de Banda USB |
-|---|---|---|---|---|---|
-| **4800 Hz** | 2.4 kHz | ~9.37 Hz | 106.67 ms | ~19.3 KB/s | ~154 kbps |
-| **8000 Hz** | 4.0 kHz | ~15.62 Hz | 64.00 ms | ~32.1 KB/s | ~257 kbps |
-| **16000 Hz** | 8.0 kHz | ~31.25 Hz | 32.00 ms | ~64.3 KB/s | ~514 kbps |
-| **22050 Hz** (AM) | 11.025 kHz | ~43.07 Hz | 23.22 ms | ~88.5 KB/s | ~708 kbps |
-| **44100 Hz** (CD) | 22.05 kHz | ~86.13 Hz | 11.61 ms | ~177.1 KB/s | ~1.4 Mbps |
-| **48000 Hz** (DVD) | 24.0 kHz | ~93.75 Hz | 10.67 ms | ~192.8 KB/s | ~1.5 Mbps |
+| Flag | Ubicación | Valores |
+|---|---|---|
+| `INPUT_MODE` | `pico2_mic_dsp.c` | `MODE_MIC_ADC` (`0`): ADC + DMA + DSP + PIO + USB FFT<br>`MODE_PIO_DUMMY` (`1`): secuencia incremental `E0..E7` (`+64..+511` / `-64..-511`, 1 s/paso, log texto USB)<br>`MODE_USB_AUDIO` (`2`, default): audio PCM `int16` a 16 kHz desde PC (`usb_audio_streamer.py`) + DSP + PIO |
+| `PIO_TX_DIRECT_PWM` | `pio_tx/include/pio_tx.h` | `1` (default): envolvente PWM directa (`3.0 / 4.5 / 6.0 µs`) para prueba por cable GPIO → GPIO<br>`0`: ráfagas de portadora 2 MHz para enlace RF/bobinas + demodulador de envolvente |
+| `MOCK_USB_DATA` | `pico2_mic_dsp.c` | `0` normal / `1` patrón sintético en paquete USB FFT |
 
-*(Para mantener el tiempo real a 16 kHz, USB CDC es estrictamente necesario, ocupando apenas el ~6.4% de su capacidad total de 1 MB/s).*
+## 3. Pinout
 
-## Verificacion de funcionamiento
-Se incluye en la carpeta `python` a nivel base del proyecto que cuenta con el archivo `plotter.py` para verificar los valores transmitidos por serial en una grafica de barras.
+| Señal | GPIO | Función |
+|---|---|---|
+| Entrada micrófono (ADC0) | `26` | Señal analógica (MAX9814, offset 1.25 V) |
+| Salida trama PIO (`TX_GPIO`) | `2` | Conectar a `GPIO 2` de `pico_w_estimulador` (+ GND común) o etapa RF TX |
+| Debug latencia (`OSC_GPIO_PIN`) | `5` | Toggle en cada bloque FFT procesado |
+| LED integrado | `PICO_DEFAULT_LED_PIN` | Heartbeat (toggle c/ 1 s en dummy, c/ ~0.5 s al recibir USB audio) |
+
+## 4. Protocolos
+
+### Trama PIO (16 bits MSB-first, 125 kbps, período de bit = 8 µs)
+Cada trama va precedida por un pulso de sincronismo (`CYCLES_NO_BIT`, ~4.5 µs). Bit `0` = ~3.0 µs, Bit `1` = ~6.0 µs.
+
+```text
+Bit 15     Bits 14..11        Bits 10..1                      Bit 0
+[ 1 ]      [ Electrodo 0..7 ] [ Amplitud int10 C2 (-511..+511) ] [ Paridad par (bits 15..1) ]
+```
+
+### USB CDC
+- **RX (`MODE_USB_AUDIO`, PC → Pico 2)**: `[0xAA, 0x55]` + `256 × int16_t` little-endian = **514 B** cada 16 ms (**32.1 KB/s**).
+- **TX (`MODE_MIC_ADC`, Pico 2 → PC)**: `fft_usb_packet_t` de **2072 B** (`sync[2]`, `num_bins`, `sample_rate`, `real[256]`, `imag[256]`, `band_energies[8]`, ~**129.5 KB/s** a 16 kHz). Acepta comando texto por serial (ej. `set fs 16000`) para cambiar preset (`8/16/32/64 kHz`).
+
+## 5. Build y flasheo
+
+Requiere **Pico SDK 2.1.1**, toolchain `arm-none-eabi-gcc` (14.2) y `cmake` + `ninja` (o extensión oficial de VS Code para Raspberry Pi Pico).
+
+```bash
+cd rpipico/pico2_mic_dsp
+cmake -B build -G Ninja
+cmake --build build -j
+```
+
+Para compilar cambiando el modo sin editar el código fuente:
+```bash
+cmake -B build -G Ninja -DCMAKE_C_FLAGS="-DINPUT_MODE=0 -DPIO_TX_DIRECT_PWM=0"
+cmake --build build -j
+```
+
+Salida generada: `build/pico2_mic_dsp.uf2` (copiar a la Pico 2 en modo BOOTSEL).

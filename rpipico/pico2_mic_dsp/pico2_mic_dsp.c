@@ -8,6 +8,7 @@
 #include "hardware/adc.h"
 #include "hardware/dma.h"
 #include "hardware/pwm.h"
+#include "hardware/sync.h"
 
 #include "utils.h"
 #include "arm_math.h"
@@ -22,9 +23,21 @@ queue_t queue_usb;
 
 // #define __MEASURE_FFT_TIME__
 #define MOCK_USB_DATA 0
-// 1 = modo test dummy PIO (8 electrodos +/- incremental, deshabilita ADC/Core1/FFT)
-// 0 = modo normal ADC + DSP + USB FFT + PIO
-#define TEST_PIO_DUMMY 1
+
+// Modos de entrada de pico2_mic_dsp:
+//   MODE_MIC_ADC   = micrófono real (ADC + DMA + DSP + PIO + USB FFT)
+//   MODE_PIO_DUMMY = tramas dummy incrementales (+/-) por PIO para test de LEDs
+//   MODE_USB_AUDIO = audio PCM int16 a 16 kHz desde PC por USB + DSP + PIO
+#define MODE_MIC_ADC    0
+#define MODE_PIO_DUMMY  1
+#define MODE_USB_AUDIO  2
+
+#ifndef INPUT_MODE
+#define INPUT_MODE MODE_USB_AUDIO
+#endif
+
+// Espaciado entre electrodos por PIO (8 x 2000 us = 16 ms = 1 bloque de 256 muestras a 16 kHz)
+#define PIO_CHANNEL_INTERVAL_US 2000u
 // Channel 0 is GPIO26
 #define CAPTURE_CHANNEL 0
 
@@ -41,12 +54,16 @@ queue_t queue_usb;
 #define GPIO_LATENCIA
 #define OSC_GPIO_PIN 5
 
+#if INPUT_MODE == MODE_USB_AUDIO
+static int16_t usb_audio_buffers[N_DATA_BUFFERS][DMA_BLOCK_SIZE];
+#else
 static uint16_t raw_buffers[N_DATA_BUFFERS][MAX_RAW_DMA_BLOCK_SIZE];
 uint16_t * buffers[N_DATA_BUFFERS] = {
     raw_buffers[0],
     raw_buffers[1],
     raw_buffers[2]
 };
+#endif
 volatile uint8_t write_index = 0;
 volatile uint8_t read_index = 0;
 volatile bool adc_running = false;
@@ -72,6 +89,7 @@ void init_adc_clkdiv(uint16_t adc_clk_khz);
 void init_dma_with_irq(uint dma_chan);
 
 
+#if INPUT_MODE == MODE_MIC_ADC
 void dma_irq0_handler(void) {
     if (dma_hw->ints0 & (1u << dma_chan_a)) {
         dma_hw->ints0 = 1u << dma_chan_a; // Clear interrupt
@@ -89,8 +107,9 @@ void dma_irq0_handler(void) {
         dma_channel_set_trans_count(dma_chan_b, current_raw_dma_block_size, false);
     }
 }
+#endif
 
-#if TEST_PIO_DUMMY
+#if INPUT_MODE == MODE_PIO_DUMMY
 static void run_pio_dummy_test(void) {
     static const int16_t amps[N_FILTERS] = { 64, 128, 192, 256, 320, 384, 448, 511 };
     bool negative_pass = false;
@@ -119,23 +138,24 @@ int main()
     gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
     gpio_put(PICO_DEFAULT_LED_PIN, 0);
 
-#if TEST_PIO_DUMMY
+#if INPUT_MODE == MODE_PIO_DUMMY
     pio_tx_init(TX_GPIO);
     run_pio_dummy_test();
 #endif
 
-    stdio_set_translate_crlf(&stdio_usb, false); // Apagar inyección CRLF (crucial para mandar binario)
+    stdio_set_translate_crlf(&stdio_usb, false); // Apagar inyección CRLF (crucial para binario)
 
-    // printf("[CORE 0] Config DMA\n");
+#if INPUT_MODE == MODE_MIC_ADC
     // Set up the DMA to start transferring data as soon as it appears in FIFO
     init_adc_clkdiv((uint16_t) (ADC_CLK_HZ / 1000));
     dma_chan_a = dma_claim_unused_channel(true);
     dma_chan_b = dma_claim_unused_channel(true);
     init_dma_with_irq(dma_chan_a);
+#endif
     
     // Inicializar colas ANTES de lanzar el core 1 para evitar race conditions
     queue_init(&queue_usb, sizeof(usb_frame_msg_t *), 2);
-    queue_init(&queue, sizeof(uint16_t *) * N_FILTERS, 1);
+    queue_init(&queue, sizeof(uint16_t) * N_FILTERS, 2);
     
     // Start core1
     multicore_launch_core1(core1_fft);
@@ -162,6 +182,7 @@ int main()
 }
 
 
+#if INPUT_MODE == MODE_MIC_ADC
 void init_adc_clkdiv(uint16_t adc_clk_khz) {
     // Init GPIO for analogue use: hi-Z, no pulls, disable digital input buffer.
     adc_gpio_init(26 + CAPTURE_CHANNEL);
@@ -290,20 +311,65 @@ static void parse_cmd_and_change_fs(const char *buf) {
         }
     }
 }
+#endif
 
 void core0_communication(){
 
+#if INPUT_MODE == MODE_MIC_ADC
     usb_frame_msg_t *rx_frame_msg = NULL;
     fft_usb_packet_t usb_packet;
-    
-    uint16_t trama_data[N_FILTERS];
-    uint8_t bit_index = 0;
-    uint16_t electrode_data = 0;
-
     static char cmd_buf[32];
     static uint8_t cmd_idx = 0;
+#elif INPUT_MODE == MODE_USB_AUDIO
+    enum { RX_SYNC_0, RX_SYNC_1, RX_PAYLOAD } rx_state = RX_SYNC_0;
+    uint16_t rx_pos = 0;
+    uint32_t rx_blocks = 0;
+    const uint16_t payload_bytes = DMA_BLOCK_SIZE * sizeof(int16_t);
+#endif
+    
+    uint16_t pending_trama_data[N_FILTERS];
+    bool pio_active = false;
+    uint8_t pio_ch_idx = 0;
+    bool pio_neg_phase = false;
+    uint32_t next_pio_tx_us = 0;
 
     while(true) {
+#if INPUT_MODE == MODE_USB_AUDIO
+        if (stdio_usb_connected()) {
+            int c;
+            while ((c = getchar_timeout_us(0)) != PICO_ERROR_TIMEOUT) {
+                uint8_t b = (uint8_t)c;
+                if (rx_state == RX_SYNC_0) {
+                    if (b == 0xAAu) rx_state = RX_SYNC_1;
+                } else if (rx_state == RX_SYNC_1) {
+                    if (b == 0x55u) {
+                        rx_pos = 0;
+                        rx_state = RX_PAYLOAD;
+                    } else if (b != 0xAAu) {
+                        rx_state = RX_SYNC_0;
+                    }
+                } else {
+                    uint8_t *dst = (uint8_t *)usb_audio_buffers[write_index];
+                    dst[rx_pos++] = b;
+                    if (rx_pos >= payload_bytes) {
+                        uint8_t next_w = (uint8_t)((write_index + 1u) % N_DATA_BUFFERS);
+                        if (next_w != read_index) {
+                            __dmb();
+                            write_index = next_w;
+                        }
+                        if ((++rx_blocks & 31u) == 0u) {
+                            gpio_put(PICO_DEFAULT_LED_PIN, !gpio_get(PICO_DEFAULT_LED_PIN));
+                        }
+                        rx_pos = 0;
+                        rx_state = RX_SYNC_0;
+                    }
+                }
+            }
+        } else {
+            rx_state = RX_SYNC_0;
+            rx_pos = 0;
+        }
+#elif INPUT_MODE == MODE_MIC_ADC
         if (stdio_usb_connected()) {
             int c = getchar_timeout_us(0);
             if (c != PICO_ERROR_TIMEOUT) {
@@ -320,15 +386,30 @@ void core0_communication(){
         } else {
             cmd_idx = 0;
         }
+#endif
         
-        if(queue_try_remove(&queue, trama_data)) {
-            if (pio_tx_is_done()) {
-                for(uint8_t i = 0; i < N_FILTERS; i++) {
-                    electrode_data = trama_b_generate(i, trama_data[i]);
-                    pio_tx_send_frame(electrode_data);
-                }
+        // Al llegar un nuevo bloque de 8 bandas desde Core 1, alternar fase bifásica
+        // y programar el envío espaciado (1 electrodo cada 2 ms = 16 ms totales)
+        if (queue_try_remove(&queue, pending_trama_data)) {
+            pio_neg_phase = !pio_neg_phase;
+            pio_ch_idx = 0;
+            pio_active = true;
+            next_pio_tx_us = time_us_32();
+        }
+
+        if (pio_active && (int32_t)(time_us_32() - next_pio_tx_us) >= 0) {
+            int16_t mag = (int16_t)(pending_trama_data[pio_ch_idx] >> 7);
+            int16_t amp_signed = pio_neg_phase ? (int16_t)-mag : mag;
+            uint16_t electrode_data = trama_b_generate_signed(pio_ch_idx, amp_signed);
+            pio_tx_send_frame(electrode_data);
+            pio_ch_idx++;
+            next_pio_tx_us += PIO_CHANNEL_INTERVAL_US;
+            if (pio_ch_idx >= N_FILTERS) {
+                pio_active = false;
             }
         }
+
+#if INPUT_MODE == MODE_MIC_ADC
         if(queue_try_remove(&queue_usb, &rx_frame_msg)) {
             // Formateo de los datos en el Core 0
             usb_packet.sync[0] = 0xAA;
@@ -351,25 +432,28 @@ void core0_communication(){
 #endif
             send_fft_data_usb(&usb_packet);
         }
+#endif
     }
 }
 
 void core1_fft() {
     uint8_t comm_index = 0;
     static float32_t core_comm_buffers[2][FFT_SIZE];
+#if INPUT_MODE == MODE_MIC_ADC
     static usb_frame_msg_t usb_frame_msgs[2]; // ping-pong, mismo índice que core_comm_buffers
+#endif
     static float32_t new_samples[DMA_BLOCK_SIZE];
     static float32_t sliding_window[FFT_SIZE];
     static float32_t fft_input[FFT_SIZE];
-    static float32_t fft_real[FFT_SIZE / 2];
-    static float32_t fft_imag[FFT_SIZE / 2];
     static float32_t magnitudes[FFT_SIZE / 2];
     
     for(int i = 0; i < FFT_SIZE; i++) sliding_window[i] = 0.0f;
     
+#if defined(TIME_TO_SEND_DATA_US) && (INPUT_MODE == MODE_MIC_ADC)
     uint32_t last_time = time_us_32();
+#endif
 
-    init_filters(); // Initialize the IIR filter instance
+    init_filters(); // Initialize the IIR filter instance (16 kHz por defecto)
     // FFT instance
     arm_rfft_fast_instance_f32 fft_instance;
     arm_status status = arm_rfft_fast_init_f32(&fft_instance, FFT_SIZE);
@@ -380,13 +464,26 @@ void core1_fft() {
     }
 
     while (true) {
+#if INPUT_MODE == MODE_USB_AUDIO
+        while (write_index == read_index) {
+            __nop();
+        }
+        __dmb();
+#else
         while(write_index == read_index || is_reconfiguring || !adc_running) {
             __nop();
         }
+#endif
         #ifdef __MEASURE_FFT_TIME__
         absolute_time_t start_time = get_absolute_time();
         #endif
+#if INPUT_MODE == MODE_USB_AUDIO
+        for (uint16_t i = 0; i < DMA_BLOCK_SIZE; ++i) {
+            new_samples[i] = (float32_t)usb_audio_buffers[read_index][i] / 32768.0f;
+        }
+#else
         dsp_decimate_and_normalize(buffers[read_index], new_samples, DMA_BLOCK_SIZE, dsp_get_current_oversampling());
+#endif
         
         arm_biquad_cascade_df1_f32(&IIR_HPF_input_instance, new_samples, new_samples, DMA_BLOCK_SIZE);
         arm_biquad_cascade_df1_f32(&IIR_LPF_input_instance, new_samples, new_samples, DMA_BLOCK_SIZE);
@@ -419,6 +516,7 @@ void core1_fft() {
         dsp_compute_estimulos(magnitudes, out_data);
         queue_try_add(&queue, out_data);
 
+#if INPUT_MODE == MODE_MIC_ADC
         // Enviar la FFT cruda junto con las energías por banda del mismo frame, en un solo
         // mensaje, a través de la cola hacia el Core 0 (que arma y manda el paquete USB).
         usb_frame_msgs[comm_index].fft_data = current_fft_out;
@@ -432,6 +530,7 @@ void core1_fft() {
         #else
         queue_try_add(&queue_usb, &msg_ptr);
         #endif
+#endif
         #ifdef GPIO_LATENCIA
         gpio_put(OSC_GPIO_PIN, !gpio_get(OSC_GPIO_PIN));
         #endif

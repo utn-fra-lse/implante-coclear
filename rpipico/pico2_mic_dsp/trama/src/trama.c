@@ -10,6 +10,9 @@ uint8_t get_parity(uint16_t data) {
 }
 
 uint16_t trama_b_generate_signed(uint8_t electrode_number, int16_t amplitude) {
+    if (amplitude > 511) amplitude = 511;
+    else if (amplitude < -511) amplitude = -511;
+
     uint16_t trama =
         (uint16_t)(1u << DATA_MODE_BIT)
         | (uint16_t)((electrode_number & 0x0Fu) << DATA_FILTER_INDEX_BITS)
@@ -20,5 +23,6 @@ uint16_t trama_b_generate_signed(uint8_t electrode_number, int16_t amplitude) {
 }
 
 uint16_t trama_b_generate(uint8_t electrode_number, uint16_t amplitude) {
-    return trama_b_generate_signed(electrode_number, (int16_t)(amplitude >> 6));
+    // Mapea [0..65535] -> [0..+511] (9 bits de magnitud positiva)
+    return trama_b_generate_signed(electrode_number, (int16_t)(amplitude >> 7));
 }

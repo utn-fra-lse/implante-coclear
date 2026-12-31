@@ -3,28 +3,13 @@ import struct
 import time
 import serial
 
-try:
-    from PySide6.QtWidgets import (
-        QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-        QGridLayout, QGroupBox, QSpinBox, QSlider, QLabel, QPushButton,
-        QLineEdit, QTextEdit, QScrollArea, QFrame, QMessageBox
-    )
-    from PySide6.QtCore import Qt
-    from PySide6.QtGui import QFont
-except ImportError:
-    try:
-        from PyQt6.QtWidgets import (
-            QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-            QGridLayout, QGroupBox, QSpinBox, QSlider, QLabel, QPushButton,
-            QLineEdit, QTextEdit, QScrollArea, QFrame, QMessageBox
-        )
-        from PyQt6.QtCore import Qt
-        from PyQt6.QtGui import QFont
-    except ImportError:
-        pass
-
-if 'QMainWindow' not in globals():
-    QMainWindow = object
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QGridLayout, QGroupBox, QSpinBox, QSlider, QLabel, QPushButton,
+    QLineEdit, QTextEdit, QScrollArea, QFrame, QMessageBox
+)
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QFont
 
 NUM_ELECTRODES = 16
 SNAP_THRESHOLD = 15  # Rango de atracción magnética hacia 0 para el slider

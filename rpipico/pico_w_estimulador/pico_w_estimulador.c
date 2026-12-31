@@ -220,8 +220,10 @@ trama_status_t process_trama(uint16_t trama_data, level_shifter_config_t *level_
     uint16_t mag = (trama_data >> 1) & 0x1FF;
     // printf("Trama válida recibida: 0x%04X | Estímulo: %d - %016b | Magnitud: %d\n", trama_data, n_estimulo, 0b11 << (2 * n_estimulo), mag);
     if ((trama_data >> 10) & 0x01) {
+        uint16_t dac_val = (uint16_t)((512u - mag) << 3);
+        if (dac_val > 4095u) dac_val = 4095u;
         mcp4725_set_raw(dac1, 0, MCP4725_PD_NORMAL);
-        mcp4725_set_raw(dac2, (512 - mag) << 3, MCP4725_PD_NORMAL);
+        mcp4725_set_raw(dac2, dac_val, MCP4725_PD_NORMAL);
     } else {
         mcp4725_set_raw(dac1, mag << 3, MCP4725_PD_NORMAL);
         mcp4725_set_raw(dac2, 0, MCP4725_PD_NORMAL);
