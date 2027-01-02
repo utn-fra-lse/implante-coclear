@@ -7,7 +7,7 @@ Estos scripts están optimizados para **alto rendimiento**, calculando la matem�
 ## 🛠 Requisitos previos
 Para usar cualquiera de los scripts, asegurate de tener instaladas las dependencias del proyecto:
 ```bash
-pip install pyserial numpy pyqtgraph PyQt6 sounddevice scipy
+pip install pyserial numpy pyqtgraph PySide6 sounddevice scipy
 ```
 
 ## 📦 Formato del Paquete (Struct C)

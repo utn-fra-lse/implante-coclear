@@ -1,8 +1,8 @@
 .program pwm_capture
 
 .wrap_target
-  wait 0 gpio 16      ; espera flanco de bajada para evitar medir lo mismo de nuevo
-  wait 1 gpio 16      ; espera flanco de subida
+  wait 0 pin 0        ; espera flanco de bajada en PIN_TRAMA_IN
+  wait 1 pin 0        ; espera flanco de subida en PIN_TRAMA_IN
 
   mov x, ~NULL        ; reinicia contador
 high:

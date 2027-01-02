@@ -1,7 +1,7 @@
 import serial
 import serial.tools.list_ports
 
-from PyQt6.QtCore import QThread, pyqtSignal, pyqtSlot
+from PySide6.QtCore import QThread, Signal, Slot
 
 def list_serial_ports():
     ports = serial.tools.list_ports.comports()
@@ -9,9 +9,9 @@ def list_serial_ports():
 
 class SerialReaderThread(QThread):
 
-    connection = pyqtSignal(str, name='connection')
-    new_data = pyqtSignal(int, name='new_data')
-    new_serial_data = pyqtSignal(dict, name='new serial data')
+    connection = Signal(str, name='connection')
+    new_data = Signal(int, name='new_data')
+    new_serial_data = Signal(dict, name='new serial data')
 
     def __init__(self):
         super().__init__()

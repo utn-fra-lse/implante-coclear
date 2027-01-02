@@ -3,10 +3,10 @@ import argparse
 import serial
 import queue
 import numpy as np
+from PySide6.QtWidgets import QApplication, QMainWindow, QWidget, QVBoxLayout, QCheckBox, QLabel
+from PySide6.QtCore import QThread, Signal
 import pyqtgraph as pg
 import sounddevice as sd
-from PyQt6.QtWidgets import QApplication, QMainWindow, QWidget, QVBoxLayout, QCheckBox, QLabel
-from PyQt6.QtCore import QThread, pyqtSignal
 
 # Cola para reproducir el vocoder en tiempo real
 audio_queue = queue.Queue(maxsize=10)
@@ -33,8 +33,8 @@ def audio_callback(outdata, frames, time, status):
 class CochlearSimulatorThread(QThread):
     # Emite dos arrays de 8 floats: energías calculadas en Python (band_energies) y la
     # estimación de energía revertida desde lo que calculó y envió la Pico (firmware_energy)
-    data_ready = pyqtSignal(np.ndarray, np.ndarray)
-    status_message = pyqtSignal(str)
+    data_ready = Signal(np.ndarray, np.ndarray)
+    status_message = Signal(str)
     
     def __init__(self, port, baudrate, play_audio, auto_threshold_frames):
         super().__init__()

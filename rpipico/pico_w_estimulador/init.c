@@ -2,13 +2,13 @@
 
 level_shifter_config_t level_shifter_default_config(void) {
     return (level_shifter_config_t) {
-        .pin_sck = 18,
-        .pin_mosi = 19,
-        .pin_storage_clk = 17,
-        .pin_clear = 20,
-        .pin_out_en = 21,
+        .pin_sck = 6,
+        .pin_mosi = 3,
+        .pin_storage_clk = 0,
+        .pin_clear = 1,
+        .pin_out_en = 4,
         .spi_port = spi0,
-        .spi_freq_mhz = 10,
+        .spi_freq_khz = 500,
         .spi_data_bits = 16
     };
 }
@@ -16,7 +16,7 @@ level_shifter_config_t level_shifter_default_config(void) {
 void init_level_shifter(level_shifter_config_t config)
 {
     // Inicialización SPI (16 bits, Modo 0)
-    spi_init(config.spi_port, config.spi_freq_mhz*1000000);
+    spi_init(config.spi_port, config.spi_freq_khz*1000);
     gpio_set_function(config.pin_sck,  GPIO_FUNC_SPI);
     gpio_set_function(config.pin_mosi, GPIO_FUNC_SPI);
     spi_set_format(config.spi_port, config.spi_data_bits, SPI_CPOL_0, SPI_CPHA_0, SPI_MSB_FIRST);
@@ -31,16 +31,16 @@ void init_level_shifter(level_shifter_config_t config)
     
     gpio_init(config.pin_out_en);
     gpio_set_dir(config.pin_out_en, GPIO_OUT);
-    gpio_put(config.pin_out_en, 1);
+    gpio_put(config.pin_out_en, 0);
 }
 
-void update_shift_register(level_shifter_config_t config, uint16_t trama_data) {
-    spi_write16_blocking(config.spi_port, &trama_data, 1);
+void update_shift_register(level_shifter_config_t *config, uint16_t trama_data) {
+    spi_write16_blocking(config->spi_port, &trama_data, 1);
 
     // Pulso en STORAGE_CLK (RCLK) con flanco de subida.
-    gpio_put(config.pin_storage_clk, 1);
+    gpio_put(config->pin_storage_clk, 1);
     sleep_us(3);
-    gpio_put(config.pin_storage_clk, 0);
+    gpio_put(config->pin_storage_clk, 0);
 }
 
 
@@ -75,19 +75,23 @@ void init_pwm_deadtime(pwm_complementary_config_t config) {
 }
 
 void set_half_bridge_duty(pwm_complementary_config_t config, uint16_t duty_center) {
+    // Caso especial: Apagado total (Reposo)
+    if (duty_center == 0) {
+        pwm_set_gpio_level(config.pin_up, 0);
+        pwm_set_gpio_level(config.pin_down, config.wrap + 1); // Forzar OFF constante en modo invertido
+        return;
+    }
+
     uint16_t half_dt = config.deadtime_ticks / 2;
     uint16_t level_up = 0;
     uint16_t level_down = config.wrap;
 
-    // Evitar underflow cerca del 0% de duty cycle
     if (duty_center > half_dt) 
         level_up = duty_center - half_dt;
     
-    // Evitar overflow cerca del 100% de duty cycle
     if (duty_center + half_dt < config.wrap)
         level_down = duty_center + half_dt;
 
-    // Escribir los niveles de comparación en el hardware
     pwm_set_gpio_level(config.pin_up, level_up);
     pwm_set_gpio_level(config.pin_down, level_down);
 }

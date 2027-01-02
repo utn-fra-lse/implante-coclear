@@ -23,13 +23,13 @@ typedef struct {
     uint8_t pin_clear;
     uint8_t pin_out_en;
     spi_inst_t *spi_port;
-    uint32_t spi_freq_mhz;
+    uint32_t spi_freq_khz;
     uint8_t spi_data_bits;
 } level_shifter_config_t;
 
 level_shifter_config_t level_shifter_default_config(void);
 void init_level_shifter(level_shifter_config_t config);
-void update_shift_register(level_shifter_config_t config, uint16_t trama_data);
+void update_shift_register(level_shifter_config_t* config, uint16_t trama_data);
 void init_pwm_deadtime(pwm_complementary_config_t config);
 void set_half_bridge_duty(pwm_complementary_config_t config, uint16_t duty_center);
 
